@@ -1,0 +1,46 @@
+# Substitui src/extra_model_paths.yaml do worker-comfyui 5.8.7.
+#
+# O arquivo upstream registra apenas pastas legadas: checkpoints, clip,
+# clip_vision, configs, controlnet, embeddings, loras, upscale_models, vae, unet.
+# Isso quebra os modelos de vídeo de duas formas:
+#
+# 1. diffusion_models e text_encoders funcionam por acidente. Em
+#    ComfyUI/folder_paths.py (v0.33.1) "diffusion_models" tem alias para models/unet
+#    e "text_encoders" tem alias para models/clip, então colocar os pesos nas pastas
+#    legadas funciona — mas obriga a guardar um arquivo chamado
+#    qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors dentro de models/clip/, o que é
+#    convite a erro humano. Registramos os nomes reais também.
+#
+# 2. model_patches e latent_upscale_models NÃO têm alias nenhum. Sem entrada
+#    explícita aqui, o ComfyUI não enxerga esses arquivos no Network Volume.
+#    O LTX 2.5 usa os dois: ltx-2.5-duration-head-bf16.safetensors (model_patches)
+#    e os latent upscalers espacial/temporal (latent_upscale_models). Sem esta
+#    correção eles ficam invisíveis, e o sintoma aparece só depois de hidratar
+#    dezenas de GB no volume.
+#
+# audio_encoders entra pelo mesmo motivo: sem alias, e a esteira de talking-head
+# vai precisar dele.
+
+runpod_worker_comfy:
+  base_path: /runpod-volume
+
+  # Pastas legadas do upstream — mantidas para não quebrar o que já existe.
+  checkpoints: models/checkpoints/
+  clip: models/clip/
+  clip_vision: models/clip_vision/
+  configs: models/configs/
+  controlnet: models/controlnet/
+  embeddings: models/embeddings/
+  loras: models/loras/
+  upscale_models: models/upscale_models/
+  vae: models/vae/
+  unet: models/unet/
+
+  # Nomes canônicos do ComfyUI moderno.
+  diffusion_models: models/diffusion_models/
+  text_encoders: models/text_encoders/
+
+  # Sem alias no folder_paths.py — obrigatórias para o LTX 2.5.
+  model_patches: models/model_patches/
+  latent_upscale_models: models/latent_upscale_models/
+  audio_encoders: models/audio_encoders/
