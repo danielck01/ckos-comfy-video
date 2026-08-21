@@ -1,0 +1,102 @@
+name: build-and-push
+
+# Builds the upstream runpod-workers/worker-comfyui Dockerfile unchanged, with a
+# single build-arg override (COMFYUI_VERSION), and publishes it to GHCR.
+#
+# Why an override instead of a fork: worker-comfyui pins ComfyUI 0.29.0, which
+# has no MiniMax H3 int8_convrot support and no LTX 2.5 support at all. Both
+# landed upstream in ComfyUI (H3 in 0.30.0, hardened through 0.32.0; LTX 2.5 in
+# 0.32.0). Building their exact tested Dockerfile with a newer ComfyUI keeps us
+# on their maintained path instead of a fork we would have to re-merge forever.
+
+on:
+  workflow_dispatch:
+    inputs:
+      comfyui_version:
+        description: "ComfyUI release tag to install (no leading v)"
+        required: true
+        default: "0.33.1"
+      worker_ref:
+        description: "runpod-workers/worker-comfyui git ref to build"
+        required: true
+        default: "5.8.7"
+  push:
+    branches: [main]
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+  COMFYUI_VERSION: ${{ github.event.inputs.comfyui_version || '0.33.1' }}
+  WORKER_REF: ${{ github.event.inputs.worker_ref || '5.8.7' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      # The CUDA base plus a cu128 torch install is well past what the default
+      # runner image leaves free. Without this the build dies on ENOSPC partway
+      # through pip, which reads as a dependency error and is not one.
+      - name: Reclaim runner disk
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          sudo docker image prune -af || true
+          df -h /
+
+      - name: Checkout this repo
+        uses: actions/checkout@v4
+
+      - name: Checkout worker-comfyui @ ${{ env.WORKER_REF }}
+        uses: actions/checkout@v4
+        with:
+          repository: runpod-workers/worker-comfyui
+          ref: ${{ env.WORKER_REF }}
+          path: worker
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: ./worker
+          file: ./worker/Dockerfile
+          # Stage "base" only. The "final" stage runs the downloader stage, whose
+          # default MODEL_TYPE is flux1-dev-fp8 — a model CKOS has vetoed on
+          # licence grounds. Targeting "base" means no model is ever baked in.
+          target: base
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          build-args: |
+            BASE_IMAGE=nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04
+            COMFYUI_VERSION=${{ env.COMFYUI_VERSION }}
+            CUDA_VERSION_FOR_COMFY=12.8
+            ENABLE_PYTORCH_UPGRADE=false
+            MODEL_TYPE=base
+          tags: |
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.COMFYUI_VERSION }}-base
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Report digest
+        run: |
+          echo "### Image published" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "- tag: \`${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.COMFYUI_VERSION }}-base\`" >> $GITHUB_STEP_SUMMARY
+          echo "- digest: \`${{ steps.build.outputs.digest }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "- ComfyUI: \`${{ env.COMFYUI_VERSION }}\` on worker-comfyui \`${{ env.WORKER_REF }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "DIGEST=${{ steps.build.outputs.digest }}"
